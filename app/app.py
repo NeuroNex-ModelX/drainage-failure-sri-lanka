@@ -6,6 +6,7 @@ Reads the CSVs written by the notebooks in outputs/ and data/processed/.
 """
 import os
 import json
+import time
 from datetime import datetime
 
 import numpy as np
@@ -205,16 +206,22 @@ else:
     st.header("Rain watch: next 3 days")
     cache_file = os.path.join(OUT, "forecast_latest.csv")
 
-    @st.cache_data(ttl=3 * 3600, show_spinner="Fetching the forecast from Open-Meteo...")
+    @st.cache_data(ttl=6 * 3600, show_spinner="Fetching the forecast from Open-Meteo...")
     def fetch_forecast(lat_lon):
         rows = []
         for i in range(0, len(lat_lon), 100):
             chunk = lat_lon[i:i + 100]
-            r = requests.get("https://api.open-meteo.com/v1/forecast", timeout=60, params={
+            params = {
                 "latitude": ",".join(f"{a:.4f}" for _, a, _ in chunk),
                 "longitude": ",".join(f"{b:.4f}" for _, _, b in chunk),
-                "daily": "precipitation_sum", "forecast_days": 3, "timezone": "Asia/Colombo"})
+                "daily": "precipitation_sum", "forecast_days": 3, "timezone": "Asia/Colombo"}
+            for attempt in range(3):  # the shared server is sometimes rate-limited: wait and retry
+                r = requests.get("https://api.open-meteo.com/v1/forecast", timeout=60, params=params)
+                if r.status_code not in (429, 502, 503, 504):
+                    break
+                time.sleep(10 * (attempt + 1))
             r.raise_for_status()
+            time.sleep(1)  # be gentle between batches
             js = r.json()
             js = js if isinstance(js, list) else [js]
             for (p, _, _), loc in zip(chunk, js):
@@ -235,8 +242,9 @@ else:
     except Exception as e:
         if os.path.exists(cache_file):
             fc = pd.read_csv(cache_file)
-            st.warning(f"Forecast service unavailable – showing the last saved forecast "
-                       f"(data as of {fc['fetched_at'].iloc[0]}).")
+            reason = f"error {e.response.status_code}" if getattr(e, "response", None) is not None else type(e).__name__
+            st.warning(f"Live forecast unavailable right now ({reason}) – showing the last saved forecast "
+                       f"(fetched {fc['fetched_at'].iloc[0]}, Asia/Colombo).")
         else:
             st.error(f"Forecast unavailable and no saved copy: {e}")
             st.stop()
